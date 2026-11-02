@@ -2,7 +2,7 @@ import Footer from "../components/Footer";
 import { homeDetailCtaClassName } from "../constants/homeDetailCta";
 import { introBody18ClassName } from "../constants/typography";
 import Navbar from "../components/Navbar";
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { lazy, Suspense } from "react";
 import Team from "../components/Team";
 import { Link } from "react-router-dom";
 import homeBannerAvif from "../images/home-banner.opt.avif";
@@ -23,205 +23,7 @@ import homeTechIcon1xJpg from "../images/home-tech-icon-1x.opt.jpg";
 
 const Partners = lazy(() => import("../components/Partners"));
 
-const BAIDU_MAP_READY_MAX_MS = 15_000;
-/** 与 v2.0 区分，避免缓存里仍是旧脚本 */
-const BAIDU_MAP_SCRIPT_ID = "baidu-map-gl-script";
-const BAIDU_MAP_AK = "u6QE6iILhnYxm0t5AMwfcJeaGQFyOeFw";
-/** 全局回调名（百度用 callback= 调用；GL 版支持异步加载，无 document.write 问题） */
-const BAIDU_MAP_CALLBACK = "__onBaiduMapGLReady";
-/** 仅用于地理编码定位中心与图钉，不在地图上展示文字 */
-const COMPANY_ADDRESS = "北京市海淀区海淀大悦信息科技园D2号楼4楼C-403室";
-
-let baiduMapApiPromise: Promise<void> | null = null;
-
-function waitForBMapGL(): Promise<void> {
-  if (window.BMapGL) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const t0 = performance.now();
-    const id = window.setInterval(() => {
-      if (window.BMapGL) {
-        window.clearInterval(id);
-        resolve();
-      } else if (performance.now() - t0 > BAIDU_MAP_READY_MAX_MS) {
-        window.clearInterval(id);
-        reject(new Error("Baidu map GL timeout"));
-      }
-    }, 50);
-  });
-}
-
-function ensureBaiduMapApi(): Promise<void> {
-  if (window.BMapGL) return Promise.resolve();
-  if (baiduMapApiPromise) return baiduMapApiPromise;
-
-  const existing = document.getElementById(BAIDU_MAP_SCRIPT_ID);
-  if (existing) {
-    baiduMapApiPromise = waitForBMapGL().finally(() => {
-      baiduMapApiPromise = null;
-    });
-    return baiduMapApiPromise;
-  }
-
-  baiduMapApiPromise = new Promise((resolve, reject) => {
-    const win = window as unknown as Record<string, (() => void) | undefined>;
-    win[BAIDU_MAP_CALLBACK] = () => {
-      baiduMapApiPromise = null;
-      try {
-        delete win[BAIDU_MAP_CALLBACK];
-      } catch {
-        win[BAIDU_MAP_CALLBACK] = undefined;
-      }
-      resolve();
-    };
-
-    const script = document.createElement("script");
-    script.id = BAIDU_MAP_SCRIPT_ID;
-    script.type = "text/javascript";
-    script.src = `https://api.map.baidu.com/api?v=1.0&type=webgl&ak=${BAIDU_MAP_AK}&callback=${BAIDU_MAP_CALLBACK}`;
-    script.onerror = () => {
-      baiduMapApiPromise = null;
-      try {
-        delete win[BAIDU_MAP_CALLBACK];
-      } catch {
-        win[BAIDU_MAP_CALLBACK] = undefined;
-      }
-      reject(new Error("Baidu map script failed"));
-    };
-    document.body.appendChild(script);
-  });
-
-  return baiduMapApiPromise;
-}
-
 export default function HomePage() {
-  const mapRef = useRef<HTMLDivElement | null>(null);
-  const mapReadyRef = useRef(false);
-
-  useEffect(() => {
-    let cancelled = false;
-    let mapResizeObserver: ResizeObserver | null = null;
-    let onWindowResize: (() => void) | null = null;
-
-    const timeoutPromise = new Promise<never>((_, reject) => {
-      setTimeout(() => reject(new Error("Baidu map script timeout")), BAIDU_MAP_READY_MAX_MS);
-    });
-
-    /** WebGL 图区在容器尺寸未稳定或信息窗打开后可能未铺满，左侧会露出灰底；强制重算尺寸 */
-    const scheduleMapResize = (map: unknown) => {
-      if (cancelled) return;
-      const api = map as { checkResize?: () => void; resize?: () => void };
-      try {
-        api.checkResize?.();
-        api.resize?.();
-      } catch {
-        /* ignore */
-      }
-    };
-
-    const bindMapResize = (map: unknown, el: HTMLElement) => {
-      scheduleMapResize(map);
-      requestAnimationFrame(() => scheduleMapResize(map));
-      window.setTimeout(() => scheduleMapResize(map), 50);
-      window.setTimeout(() => scheduleMapResize(map), 250);
-      window.setTimeout(() => scheduleMapResize(map), 600);
-
-      mapResizeObserver?.disconnect();
-      mapResizeObserver = new ResizeObserver(() => scheduleMapResize(map));
-      mapResizeObserver.observe(el);
-
-      if (onWindowResize) window.removeEventListener("resize", onWindowResize);
-      onWindowResize = () => scheduleMapResize(map);
-      window.addEventListener("resize", onWindowResize, { passive: true });
-    };
-
-    const loadAndInit = async () => {
-      if (mapReadyRef.current) return;
-      try {
-        await Promise.race([ensureBaiduMapApi(), timeoutPromise]);
-      } catch {
-        return;
-      }
-      if (cancelled || !window.BMapGL) return;
-
-      const el = mapRef.current;
-      if (!el) return;
-
-      const map = new window.BMapGL.Map("allmap");
-      bindMapResize(map, el);
-
-      const fallbackPoint = new window.BMapGL.Point(116.23, 40.09);
-      map.centerAndZoom(fallbackPoint, 17);
-      map.enableScrollWheelZoom(true);
-      scheduleMapResize(map);
-      // 在地图上标出公司位置，避免仅看底图无法判断具体建筑
-      const BMapGLAny = window.BMapGL as unknown as {
-        Label: new (content: string, opts: { position: unknown; offset: unknown }) => unknown;
-        Size: new (width: number, height: number) => unknown;
-        Geocoder: new () => {
-          getPoint: (address: string, callback: (point: unknown) => void, city?: string) => void;
-        };
-      };
-      const mapAny = map as unknown as {
-        addOverlay: (overlay: unknown) => void;
-        centerAndZoom: (point: unknown, zoom: number) => void;
-      };
-
-      const transparentLabelStyle = {
-        border: "none",
-        padding: "0",
-        margin: "0",
-        backgroundColor: "transparent",
-        backgroundImage: "none",
-        boxShadow: "none",
-      } as const;
-
-      const renderLocationPin = (point: unknown) => {
-        /** GL 默认 Marker 在画布下层；用 Label + SVG 图钉（DOM）才能盖在底图之上、稳定可见。 */
-        const pinHtml =
-          '<div class="home-bmap-pin-wrap" aria-hidden="true">' +
-          '<svg xmlns="http://www.w3.org/2000/svg" width="26" height="34" viewBox="0 0 26 34" focusable="false" class="home-bmap-pin-svg">' +
-          '<path fill="#D8574E" d="M13 34c-.5 0-1-.2-1.3-.6C9.6 29.6 0 15.9 0 12.5 0 5.6 5.8 0 13 0s13 5.6 13 12.5c0 3.4-9.6 17.1-11.7 20.9-.3.4-.8.6-1.3.6z"/>' +
-          '<circle cx="13" cy="11.5" r="4.5" fill="#fff"/>' +
-          "</svg></div>";
-        const pinLabel = new BMapGLAny.Label(pinHtml, {
-          position: point,
-          /** 26×34 图钉：尖端对准经纬度（左上角相对锚点） */
-          offset: new BMapGLAny.Size(-13, -34),
-        });
-        const pinLabelAny = pinLabel as { setStyle: (style: Record<string, string>) => void };
-        mapAny.addOverlay(pinLabel);
-        pinLabelAny.setStyle({ ...transparentLabelStyle });
-        scheduleMapResize(map);
-        window.setTimeout(() => scheduleMapResize(map), 80);
-        window.setTimeout(() => scheduleMapResize(map), 300);
-      };
-
-      const geocoder = new BMapGLAny.Geocoder();
-      geocoder.getPoint(
-        COMPANY_ADDRESS,
-        (geocodedPoint) => {
-          if (!geocodedPoint) {
-            renderLocationPin(fallbackPoint);
-            return;
-          }
-          mapAny.centerAndZoom(geocodedPoint, 18);
-          renderLocationPin(geocodedPoint);
-        },
-        "北京市",
-      );
-      mapReadyRef.current = true;
-    };
-
-    /** 首页进入即加载脚本并初始化地图，无需滚动触发 */
-    void loadAndInit();
-
-    return () => {
-      cancelled = true;
-      mapResizeObserver?.disconnect();
-      if (onWindowResize) window.removeEventListener("resize", onWindowResize);
-    };
-  }, []);
-
   return (
     <div className="min-h-screen bg-white text-[#363636]">
       <Navbar />
@@ -333,13 +135,8 @@ export default function HomePage() {
         <Suspense fallback={<div className="h-[900px] w-full bg-white" />}>
           <Partners />
         </Suspense>
-        {/** 百度地图：容器需明确高度；overflow-hidden 避免 WebGL 未铺满时露出侧向灰条 */}
-        <div className="relative w-full overflow-hidden">
-          <div id="allmap" ref={mapRef} className="h-[clamp(240px,19.32vw,420px)] w-full" />
-        </div>
       </main>
       <Footer />
     </div>
   );
 }
-
